@@ -40,6 +40,18 @@ jobs:
               https://github.com/libretro/libretro-database.git upstream
           ( cd upstream && git sparse-checkout set cht )
 
+      - name: Resolve release tag (early — manifest needs it)
+        id: release_tag
+        run: |
+          # Tag pushes use the pushed tag verbatim. Scheduled +
+          # workflow_dispatch runs synthesise an auto-* tag pinned to
+          # the upstream version so the manifest's URL stays stable.
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=auto-${{ steps.upstream.outputs.tag }}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Slice into per-system packs
         run: |
           mkdir -p out
@@ -108,7 +120,7 @@ jobs:
               size=$(stat -c%s "$zip")
               sum=$(sha256sum "$zip" | cut -d' ' -f1)
               pack_version=$(echo "$sum" | cut -c1-7)
-              tag_for_url="${GITHUB_REF_NAME:-${{ steps.upstream.outputs.tag }}}"
+              tag_for_url="${{ steps.release_tag.outputs.tag }}"
               url="https://github.com/${{ github.repository }}/releases/download/${tag_for_url}/$(basename $zip)"
               [ $first -eq 0 ] && echo ','
               first=0
@@ -120,18 +132,6 @@ jobs:
             echo '}'
           } > out/manifest.json
           cat out/manifest.json
-
-      - name: Resolve release tag
-        id: release_tag
-        run: |
-          # Tag pushes use the pushed tag verbatim. Scheduled +
-          # workflow_dispatch runs synthesise an auto-* tag pinned to
-          # the upstream version so the manifest's URL stays stable.
-          if [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=auto-${{ steps.upstream.outputs.tag }}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
