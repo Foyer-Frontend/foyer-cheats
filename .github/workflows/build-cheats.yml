@@ -6,6 +6,14 @@ name: Build cheat packs
 # release. The release tag for scheduled / dispatch runs is
 # auto-tag-<upstream>-<run_id> so we don't collide with any pinned
 # manual tags.
+#
+# Coverage: every upstream cht/ directory produces at least one zip.
+# - Directories that match foyer's system folder slugs (or a known
+#   alias of them) are emitted under each foyer slug — `genesis.zip`
+#   and `megadrive.zip` therefore both contain the Mega Drive cheats.
+# - Directories with no foyer mapping are emitted under an auto-slug
+#   derived from their upstream name, so external consumers can still
+#   download them by system without us having to track foyer's roster.
 
 on:
   push:
@@ -54,53 +62,147 @@ jobs:
 
       - name: Slice into per-system packs
         run: |
+          set -euo pipefail
           mkdir -p out
-          # foyer_folder | upstream_dir
-          mappings=(
-              "nes|Nintendo - Nintendo Entertainment System"
-              "snes|Nintendo - Super Nintendo Entertainment System"
-              "gb|Nintendo - Game Boy"
-              "gbc|Nintendo - Game Boy Color"
-              "gba|Nintendo - Game Boy Advance"
-              "n64|Nintendo - Nintendo 64"
-              "nds|Nintendo - Nintendo DS"
-              "genesis|Sega - Mega Drive - Genesis"
-              "megadrive|Sega - Mega Drive - Genesis"
-              "mastersystem|Sega - Master System - Mark III"
-              "gamegear|Sega - Game Gear"
-              "saturn|Sega - Saturn"
-              "dc|Sega - Dreamcast"
-              "32x|Sega - 32X"
-              "segacd|Sega - Mega-CD - Sega CD"
-              "psx|Sony - PlayStation"
-              "psp|Sony - PlayStation Portable"
-              "atari2600|Atari - 2600"
-              "atari7800|Atari - 7800"
-              "atarilynx|Atari - Lynx"
+
+          # foyer_slug → upstream_dir
+          # Multiple foyer slugs may claim the same upstream dir
+          # (genesis/megadrive, gb/gbh, etc.). Each entry produces an
+          # independent zip with the same content under different names
+          # so users can address whichever slug their setup prefers.
+          declare -A foyer_map=(
+              [gx4000]="Amstrad - GX4000"
+              [atari2600]="Atari - 2600"
+              [atari5200]="Atari - 5200"
+              [atari7800]="Atari - 7800"
+              [atari800]="Atari - 8-bit Family"
+              [atarixe]="Atari - 8-bit Family"
+              [atarijaguar]="Atari - Jaguar"
+              [atarijaguarcd]="Atari - Jaguar"
+              [atarilynx]="Atari - Lynx"
+              [chailove]="ChaiLove"
+              [colecovision]="Coleco - ColecoVision"
+              [adam]="Coleco - ColecoVision"
+              [dos]="DOS"
+              [fbneo]="FBNeo - Arcade Games"
+              [fba]="FBNeo - Arcade Games"
+              [intellivision]="Mattel - Intellivision"
+              [msx]="Microsoft - MSX - MSX2 - MSX2P - MSX Turbo R"
+              [msx1]="Microsoft - MSX - MSX2 - MSX2P - MSX Turbo R"
+              [msx2]="Microsoft - MSX - MSX2 - MSX2P - MSX Turbo R"
+              [msxturbor]="Microsoft - MSX - MSX2 - MSX2P - MSX Turbo R"
+              [pcenginecd]="NEC - PC Engine CD - TurboGrafx-CD"
+              [tg-cd]="NEC - PC Engine CD - TurboGrafx-CD"
+              [supergrafx]="NEC - PC Engine SuperGrafx"
+              [pcengine]="NEC - PC Engine - TurboGrafx 16"
+              [tg16]="NEC - PC Engine - TurboGrafx 16"
+              [fds]="Nintendo - Family Computer Disk System"
+              [gb]="Nintendo - Game Boy"
+              [gbh]="Nintendo - Game Boy"
+              [gba]="Nintendo - Game Boy Advance"
+              [gbah]="Nintendo - Game Boy Advance"
+              [gbc]="Nintendo - Game Boy Color"
+              [gbch]="Nintendo - Game Boy Color"
+              [n64]="Nintendo - Nintendo 64"
+              [n64dd]="Nintendo - Nintendo 64"
+              [nds]="Nintendo - Nintendo DS"
+              [nes]="Nintendo - Nintendo Entertainment System"
+              [nesh]="Nintendo - Nintendo Entertainment System"
+              [famicom]="Nintendo - Nintendo Entertainment System"
+              [satellaview]="Nintendo - Satellaview"
+              [snes]="Nintendo - Super Nintendo Entertainment System"
+              [snesh]="Nintendo - Super Nintendo Entertainment System"
+              [snesna]="Nintendo - Super Nintendo Entertainment System"
+              [sfc]="Nintendo - Super Nintendo Entertainment System"
+              [sgb]="Nintendo - Super Nintendo Entertainment System"
+              [sufami]="Nintendo - Super Nintendo Entertainment System"
+              [doom]="PrBoom"
+              [32x]="Sega - 32X"
+              [sega32x]="Sega - 32X"
+              [sega32xjp]="Sega - 32X"
+              [sega32xna]="Sega - 32X"
+              [dc]="Sega - Dreamcast"
+              [dreamcast]="Sega - Dreamcast"
+              [gamegear]="Sega - Game Gear"
+              [mastersystem]="Sega - Master System - Mark III"
+              [mark3]="Sega - Master System - Mark III"
+              [megacd]="Sega - Mega-CD - Sega CD"
+              [megacdjp]="Sega - Mega-CD - Sega CD"
+              [segacd]="Sega - Mega-CD - Sega CD"
+              [genesis]="Sega - Mega Drive - Genesis"
+              [megadrive]="Sega - Mega Drive - Genesis"
+              [megadrivejp]="Sega - Mega Drive - Genesis"
+              [saturn]="Sega - Saturn"
+              [saturnjp]="Sega - Saturn"
+              [zxspectrum]="Sinclair - ZX Spectrum +3"
+              [psx]="Sony - PlayStation"
+              [psp]="Sony - PlayStation Portable"
+              [moto]="Thomson - MOTO"
+              [to8]="Thomson - MOTO"
+              [tic80]="TIC-80"
           )
-          for entry in "${mappings[@]}"; do
-              IFS='|' read -r foyer up <<< "$entry"
-              src="upstream/cht/$up"
+
+          # Pre-compute the set of upstream dirs that any foyer slug
+          # claims. We use it to decide whether to additionally emit
+          # an auto-slug zip for completeness — when a dir is already
+          # claimed we don't emit a third "manufacturer-system" copy.
+          claimed_file=$(mktemp)
+          for slug in "${!foyer_map[@]}"; do
+              printf '%s\n' "${foyer_map[$slug]}"
+          done | sort -u > "$claimed_file"
+
+          slugify() {
+              # Lowercase, replace any run of non-alnum with '-',
+              # trim leading/trailing dashes, collapse repeats.
+              echo "$1" \
+                  | tr '[:upper:]' '[:lower:]' \
+                  | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g; s/-+/-/g'
+          }
+
+          emit_pack() {
+              local slug="$1"; local src="$2"
               if [ ! -d "$src" ]; then
-                  echo "  ! skip $foyer (upstream missing $up)"
-                  continue
+                  echo "  ! skip $slug (upstream dir vanished: $src)"
+                  return
               fi
-              # Build the staging tree so the zip's internal layout
-              # matches what foyer's installer extracts onto SD.
-              stage=$(mktemp -d)
-              mkdir "$stage/$foyer"
-              cp "$src"/*.cht "$stage/$foyer"/ 2>/dev/null || true
-              count=$(ls "$stage/$foyer"/*.cht 2>/dev/null | wc -l)
+              local stage; stage=$(mktemp -d)
+              mkdir "$stage/$slug"
+              cp "$src"/*.cht "$stage/$slug"/ 2>/dev/null || true
+              local count
+              count=$(ls "$stage/$slug"/*.cht 2>/dev/null | wc -l)
               if [ "$count" -eq 0 ]; then
                   rm -rf "$stage"
-                  echo "  ! skip $foyer (no .cht files)"
+                  echo "  ! skip $slug (no .cht files)"
+                  return
+              fi
+              ( cd "$stage" && zip -qr "$GITHUB_WORKSPACE/out/$slug.zip" "$slug" )
+              rm -rf "$stage"
+              local size; size=$(stat -c%s "out/$slug.zip")
+              printf '  + %-30s  %5d files  %s bytes\n' "$slug" "$count" "$size"
+          }
+
+          # Pass 1 — emit all foyer-curated slugs.
+          for slug in "${!foyer_map[@]}"; do
+              emit_pack "$slug" "upstream/cht/${foyer_map[$slug]}"
+          done
+
+          # Pass 2 — for each upstream dir not claimed by any foyer
+          # slug, emit it under an auto-slug so external consumers can
+          # still grab it by name. This keeps the pack catalogue
+          # comprehensive even for systems foyer doesn't ship yet.
+          for src in upstream/cht/*/; do
+              up=$(basename "$src")
+              if grep -qFx "$up" "$claimed_file"; then continue; fi
+              slug=$(slugify "$up")
+              # Avoid colliding with a foyer-curated slug that happens
+              # to match the slugified upstream name.
+              if [ -f "out/$slug.zip" ]; then
+                  echo "  ! skip $slug (auto-slug collides with curated)"
                   continue
               fi
-              ( cd "$stage" && zip -qr "$GITHUB_WORKSPACE/out/$foyer.zip" "$foyer" )
-              rm -rf "$stage"
-              size=$(stat -c%s "out/$foyer.zip")
-              printf '  + %-13s  %5d files  %s bytes\n' "$foyer" "$count" "$size"
+              emit_pack "$slug" "$src"
           done
+
           ( cd out && sha256sum *.zip > sha256sums.txt )
 
       - name: Generate manifest
@@ -144,7 +246,10 @@ jobs:
 
             Each `<system>.zip` extracts to `/foyer/cheats/<system>/`
             on the Switch's SD card. Install via foyer's
-            "Settings → Updates → Cheat packs".
+            "Settings → Updates → Cheat packs". Packs whose slug isn't
+            recognised by foyer are still published — useful for
+            external consumers who want the upstream cht/ tree split
+            by system.
           files: |
             out/*.zip
             out/manifest.json
