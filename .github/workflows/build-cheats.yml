@@ -31,17 +31,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout foyer-cheats
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Resolve upstream tag
         id: upstream
         run: |
-          tag=$(curl -sL https://api.github.com/repos/libretro/libretro-database/releases/latest \
+          tag=$(curl -fsSL --retry 3 https://api.github.com/repos/libretro/libretro-database/releases/latest \
                 | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Upstream libretro-database release: $tag"
+          prev_tag=$(curl -fsSL --retry 3 \
+                "https://github.com/${{ github.repository }}/releases/latest/download/manifest.json" 2>/dev/null \
+                | python3 -c "import json,sys; print(json.load(sys.stdin).get('version',''))" 2>/dev/null || echo "")
+          echo "Previous published release version: ${prev_tag:-<none>}"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ -n "$prev_tag" ] && [ "$tag" = "$prev_tag" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Upstream unchanged ($tag) on scheduled run — skipping rebuild"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Clone libretro-database (sparse cht/)
+        if: steps.upstream.outputs.changed == 'true'
         run: |
           git clone --depth 1 --filter=blob:none --sparse \
               -b "${{ steps.upstream.outputs.tag }}" \
@@ -49,6 +60,7 @@ jobs:
           ( cd upstream && git sparse-checkout set cht )
 
       - name: Resolve release tag (early — manifest needs it)
+        if: steps.upstream.outputs.changed == 'true'
         id: release_tag
         run: |
           # Tag pushes use the pushed tag verbatim. Scheduled +
@@ -61,6 +73,7 @@ jobs:
           fi
 
       - name: Slice into per-system packs
+        if: steps.upstream.outputs.changed == 'true'
         run: |
           set -euo pipefail
           mkdir -p out
@@ -175,7 +188,10 @@ jobs:
                   echo "  ! skip $slug (no .cht files)"
                   return
               fi
-              ( cd "$stage" && zip -qr "$GITHUB_WORKSPACE/out/$slug.zip" "$slug" )
+              # Normalize mtimes and strip extra zip attributes so identical
+              # cheat content yields a deterministic SHA-256 across runs.
+              find "$stage" -exec touch -d '1980-01-01T00:00:00Z' {} +
+              ( cd "$stage" && LC_ALL=C find "$slug" -type f | sort | zip -qX@ "$GITHUB_WORKSPACE/out/$slug.zip" )
               rm -rf "$stage"
               local size; size=$(stat -c%s "out/$slug.zip")
               printf '  + %-30s  %5d files  %s bytes\n' "$slug" "$count" "$size"
@@ -206,6 +222,7 @@ jobs:
           ( cd out && sha256sum *.zip > sha256sums.txt )
 
       - name: Generate manifest
+        if: steps.upstream.outputs.changed == 'true'
         run: |
           # Per-pack version = first 7 chars of zip sha256. Stable
           # across runs when content hasn't changed (matches foyer-
@@ -236,6 +253,7 @@ jobs:
           cat out/manifest.json
 
       - name: Publish release
+        if: steps.upstream.outputs.changed == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_tag.outputs.tag }}
